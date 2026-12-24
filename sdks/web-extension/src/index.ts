@@ -97,6 +97,16 @@ export interface ExtensionContext {
     list(): Promise<ExtensionProjectSummary[]>;
     create(options: { name: string }): Promise<ExtensionProjectSummary>;
   };
+  server: {
+    /**
+     * Runs the extension's own server handler for the signed-in user and returns
+     * its JSON result. Needs the `server.call` permission.
+     */
+    call<T = unknown>(
+      name: string,
+      params?: Record<string, unknown>,
+    ): Promise<T>;
+  };
 }
 
 export interface ExtensionLifecycle {
@@ -296,6 +306,10 @@ export function defineExtension(lifecycle: ExtensionLifecycle): void {
         request<ExtensionProjectSummary>("projects.create", {
           name: options.name,
         }),
+    },
+    server: {
+      call: <T>(name: string, params?: Record<string, unknown>) =>
+        request<T>("server.call", { name, params: params ?? {} }),
     },
   });
 

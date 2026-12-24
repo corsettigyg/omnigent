@@ -3,6 +3,8 @@
 from omnigent.extensions.api import (
     EXTENSION_API_VERSION,
     CommandContribution,
+    ExtensionCall,
+    ExtensionCallError,
     ExtensionEntrypoints,
     ExtensionManifest,
     ExtensionPermission,
@@ -30,6 +32,8 @@ __all__ = [
     "EXTENSION_API_VERSION",
     "SUPPORTED_EXTENSION_API_VERSIONS",
     "CommandContribution",
+    "ExtensionCall",
+    "ExtensionCallError",
     "ExtensionEntrypoints",
     "ExtensionManifest",
     "ExtensionPermission",

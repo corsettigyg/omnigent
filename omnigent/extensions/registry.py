@@ -42,6 +42,7 @@ _ROUTE_SEGMENT_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$")
 _ASSET_SEGMENT_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _SYMBOL_RE = _ASSET_SEGMENT_RE
 _ACTIVATION_EVENT_RE = re.compile(r"^(onPage|onCommand):(.+)$")
+_SERVER_ENTRYPOINT_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")
 _MAX_TEXT_LENGTH = 512
 _MAX_ASSET_DEPTH = 16
 
@@ -305,6 +306,19 @@ def validate_manifest(manifest: ExtensionManifest) -> None:
             + ", ".join(invalid_permissions)
         )
 
+    server = manifest.entrypoints.server
+    if server is not None:
+        _require_text(server, "server entrypoint")
+        if _SERVER_ENTRYPOINT_RE.fullmatch(server) is None:
+            raise ExtensionValidationError(
+                f"server entrypoint {server!r} must be 'module:function' inside the package"
+            )
+    if (server is not None) != (ExtensionPermission.SERVER_CALL in manifest.permissions):
+        raise ExtensionValidationError(
+            f"extension {manifest.id!r} must declare a server entrypoint and the "
+            f"{ExtensionPermission.SERVER_CALL.value!r} permission together"
+        )
+
     for page in manifest.pages:
         _validate_page(manifest.id, page)
     for command in manifest.commands:
@@ -451,7 +465,12 @@ def _load_community_manifests() -> tuple[
             manifest = load_entry_point_manifest(entry_point)
             validate_manifest(manifest)
             _validate_distribution_metadata(entry_point, manifest)
-            candidates.append((key, manifest, _entry_point_asset_package(entry_point)))
+            asset_package = _entry_point_asset_package(entry_point)
+            if manifest.entrypoints.server is not None and asset_package is None:
+                raise ExtensionValidationError(
+                    "server entrypoint requires a package its distribution owns"
+                )
+            candidates.append((key, manifest, asset_package))
         # Entry points are an external package boundary: one plugin may raise
         # any exception, and must not prevent healthy extensions from loading.
         except Exception as exc:

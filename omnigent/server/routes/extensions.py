@@ -1,17 +1,29 @@
-"""Read-only catalog and diagnostics for installed extensions."""
+"""Catalog and diagnostics for installed extensions, and their server calls."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.extensions import ExtensionManifest, ExtensionPluginState
+from omnigent.extensions import (
+    ExtensionCall,
+    ExtensionCallError,
+    ExtensionManifest,
+    ExtensionPluginState,
+)
 from omnigent.extensions.assets import ASSET_SCRIPT, ASSET_STYLES, ResolvedBundle
+from omnigent.extensions.calls import (
+    CALL_NAME_RE,
+    encode_call_result,
+    resolve_call_handler,
+)
+from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.server.auth import AuthProvider, effective_admin
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.stores.permission_store import PermissionStore
@@ -68,6 +80,19 @@ class ExtensionListResponse(BaseModel):
 
     object: Literal["list"] = "list"
     data: list[ExtensionResponse]
+
+
+class ExtensionCallRequest(BaseModel):
+    """Parameters a page passes to one server call."""
+
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExtensionCallResponse(BaseModel):
+    """The JSON a server handler returned."""
+
+    object: Literal["extension_call"] = "extension_call"
+    result: Any = None
 
 
 class ExtensionLoadErrorResponse(BaseModel):
@@ -173,6 +198,19 @@ def _diagnostic_message(error: str) -> str:
     return " ".join(printable.split())[:512]
 
 
+_logger = logging.getLogger(__name__)
+
+# Handlers run in the default thread pool shared with the rest of the server,
+# so a few slow ones must not be able to occupy it.
+_MAX_CONCURRENT_CALLS = 4
+
+_CALL_ERROR_CODES = {
+    "invalid_params": ErrorCode.INVALID_INPUT,
+    "forbidden": ErrorCode.FORBIDDEN,
+    "not_found": ErrorCode.NOT_FOUND,
+}
+
+
 def create_extensions_router(
     state: ExtensionPluginState,
     *,
@@ -228,5 +266,58 @@ def create_extensions_router(
         if extension is None:
             raise OmnigentError("Extension not found", code=ErrorCode.NOT_FOUND)
         return extension
+
+    call_slots = asyncio.Semaphore(_MAX_CONCURRENT_CALLS)
+
+    @router.post("/extensions/{extension_id}/calls/{name}", response_model=ExtensionCallResponse)
+    async def call_extension(
+        request: Request, extension_id: str, name: str, body: ExtensionCallRequest
+    ) -> Response:
+        """Run an installed extension's server handler for the signed-in user."""
+        user_id = require_user(request, auth_provider)
+        manifest = state.get(extension_id)
+        package = state.asset_package(extension_id)
+        listed = by_id.get(extension_id)
+        if (
+            manifest is None
+            or listed is None
+            or listed.status != "enabled"
+            or package is None
+            or manifest.entrypoints.server is None
+            or CALL_NAME_RE.fullmatch(name) is None
+        ):
+            raise OmnigentError("Extension call not found", code=ErrorCode.NOT_FOUND)
+        if call_slots.locked():
+            raise OmnigentError("Too many extension calls in flight", code=ErrorCode.RATE_LIMITED)
+        async with call_slots:
+            try:
+                handler = await asyncio.to_thread(
+                    resolve_call_handler, package, manifest.entrypoints.server
+                )
+                call = ExtensionCall(
+                    extension_id=extension_id, name=name, params=body.params, user_id=user_id
+                )
+                # Joined: a handler may write, so it must finish even if the page gives up.
+                result = await to_thread_joined(handler, call)
+                encoded = encode_call_result(result)
+            except ExtensionCallError as exc:
+                _logger.info(
+                    "extension %s call %r by %s: %s", extension_id, name, user_id, exc.code
+                )
+                raise OmnigentError(
+                    str(exc), code=_CALL_ERROR_CODES.get(exc.code, ErrorCode.INVALID_INPUT)
+                ) from exc
+            except Exception as exc:
+                # Handlers are operator code: log the cause, show the page nothing of it.
+                _logger.exception("extension %s call %r by %s failed", extension_id, name, user_id)
+                raise OmnigentError(
+                    "Extension server call failed", code=ErrorCode.INTERNAL_ERROR
+                ) from exc
+        _logger.info("extension %s call %r by %s: ok", extension_id, name, user_id)
+        # The result is already encoded and size-checked; FastAPI would encode it again.
+        return Response(
+            content=f'{{"object":"extension_call","result":{encoded}}}',
+            media_type="application/json",
+        )
 
     return router

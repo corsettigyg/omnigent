@@ -7,8 +7,10 @@ extension runtime implementations.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any, Literal
 
 EXTENSION_API_VERSION = 1
 
@@ -19,16 +21,49 @@ class ExtensionPermission(StrEnum):
     NAVIGATION = "navigation"
     PROJECTS_READ = "projects.read"
     PROJECTS_WRITE = "projects.write"
+    SERVER_CALL = "server.call"
     SESSIONS_READ = "sessions.read"
     STORAGE_USER = "storage.user"
 
 
 @dataclass(frozen=True)
 class ExtensionEntrypoints:
-    """Lazy runtime assets declared by an extension."""
+    """Lazy runtime assets declared by an extension.
+
+    ``server`` is ``"module:function"`` in the extension's import package and
+    requires ``ExtensionPermission.SERVER_CALL``.
+    """
 
     browser: str | None = None
     browser_css: str | None = None
+    server: str | None = None
+
+
+@dataclass(frozen=True)
+class ExtensionCall:
+    """A call from an extension page to its server handler.
+
+    ``user_id`` is the signed-in user, or ``None`` without an auth provider.
+    ``params`` come from page code; authorize from ``user_id``, not from them.
+    """
+
+    extension_id: str
+    name: str
+    params: Mapping[str, Any]
+    user_id: str | None
+
+
+class ExtensionCallError(Exception):
+    """Refuses a call with a message the page can show."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Literal["invalid_params", "forbidden", "not_found"] = "invalid_params",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)

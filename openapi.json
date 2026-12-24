@@ -3831,6 +3831,34 @@
         "title": "ExtensionBrowserBundleResponse",
         "type": "object"
       },
+      "ExtensionCallRequest": {
+        "description": "Parameters a page passes to one server call.",
+        "properties": {
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "title": "ExtensionCallRequest",
+        "type": "object"
+      },
+      "ExtensionCallResponse": {
+        "description": "The JSON a server handler returned.",
+        "properties": {
+          "object": {
+            "const": "extension_call",
+            "default": "extension_call",
+            "title": "Object",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result"
+          }
+        },
+        "title": "ExtensionCallResponse",
+        "type": "object"
+      },
       "ExtensionDiagnosticsResponse": {
         "description": "Administrator view of accepted and rejected extensions.",
         "properties": {
@@ -20271,6 +20299,68 @@
           }
         },
         "summary": "Get Extension Asset",
+        "tags": [
+          "extensions"
+        ]
+      }
+    },
+    "/v1/extensions/{extension_id}/calls/{name}": {
+      "post": {
+        "description": "Run an installed extension's server handler for the signed-in user.",
+        "operationId": "call_extension_v1_extensions__extension_id__calls__name__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "extension_id",
+            "required": true,
+            "schema": {
+              "title": "Extension Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtensionCallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionCallResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Call Extension",
         "tags": [
           "extensions"
         ]
