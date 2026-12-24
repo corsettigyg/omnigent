@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omnigent-team-learnings-extension"
+version = "0.1.0"
+description = "Reference extension: a team-scoped table backed by a server handler"
+requires-python = ">=3.12"
+dependencies = ["omnigent>=0.28.0.dev0,<1"]
+
+[project.entry-points."omnigent.extensions"]
+team-learnings = "omnigent_team_learnings_extension.plugin:get_manifest"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+omnigent_team_learnings_extension = ["dist/extension.js", "dist/extension.css"]

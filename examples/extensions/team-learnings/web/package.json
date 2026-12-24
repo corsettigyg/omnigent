@@ -1,0 +1,10 @@
+{
+  "name": "@omnigent/example-team-learnings-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build && node scripts/ensure-newline.mjs",
+    "type-check": "tsc --noEmit"
+  }
+}
