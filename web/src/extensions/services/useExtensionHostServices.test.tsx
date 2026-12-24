@@ -34,7 +34,14 @@ const extension: ExtensionCatalogItem = {
   version: "1.0.0",
   extension_api: 1,
   status: "enabled",
-  permissions: ["navigation", "projects.read", "projects.write", "sessions.read", "storage.user"],
+  permissions: [
+    "navigation",
+    "projects.read",
+    "projects.write",
+    "server.call",
+    "sessions.read",
+    "storage.user",
+  ],
   pages: [
     {
       id: "acme.review.dashboard",
@@ -519,8 +526,26 @@ describe("useExtensionHostServices", () => {
     expect(result.current.methods["sessions.listPage"]).toBeUndefined();
     expect(result.current.methods["projects.list"]).toBeUndefined();
     expect(result.current.methods["projects.create"]).toBeUndefined();
+    expect(result.current.methods["server.call"]).toBeUndefined();
     expect(result.current.methods["navigation.openSession"]).toBeDefined();
     expect(result.current.methods["storage.user.get"]).toBeDefined();
+  });
+
+  it("sends server.call to the extension's own handler route", async () => {
+    authenticatedFetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ object: "extension_call", result: { rows: [1] } }), {
+        status: 200,
+      }),
+    );
+    const { result } = renderHook(() => useExtensionHostServices(extension), { wrapper });
+
+    await expect(
+      result.current.methods["server.call"]?.({ name: "list", params: { limit: 5 } }, signal()),
+    ).resolves.toEqual({ rows: [1] });
+    const [url, init] = authenticatedFetchMock.mock.calls.at(-1) as [string, RequestInit];
+    expect(url).toBe("/v1/extensions/acme.review/calls/list");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ params: { limit: 5 } });
   });
 
   it("omits methods whose permissions were not granted", () => {

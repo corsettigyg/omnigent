@@ -12,7 +12,7 @@ sidebar slot between Inbox and Usage. A page is a self-contained JavaScript
 bundle that runs in a sandboxed iframe and talks to Omnigent only through the
 permission-checked `@omnigent/extension-sdk`.
 
-This is the whole V1 surface. Extensions can't add React components to the
+This is the V1 surface, plus one server handler per package (`server.call`). Extensions can't add React components to the
 shell, FastAPI routes, runner tools or commands that run, and can't change how
 sessions or chats render. They're also not Pi extensions, Claude Code plugins
 or agent skills. When a request needs more than a page plus the SDK, say which

@@ -148,6 +148,7 @@ def test_extension_permission_values_include_read_only_sessions() -> None:
         "navigation",
         "projects.read",
         "projects.write",
+        "server.call",
         "sessions.read",
         "storage.user",
     }
@@ -775,3 +776,69 @@ def test_load_errors_are_a_stably_ordered_dict(monkeypatch: pytest.MonkeyPatch) 
 
     assert isinstance(errors, dict)
     assert list(errors) == ["a-bad", "z-bad"]
+
+
+def _server_manifest(
+    server: str | None = "handlers:handle", extension_id: str = "acme.review"
+) -> ExtensionManifest:
+    manifest = _manifest(extension_id)
+    return replace(
+        manifest,
+        entrypoints=replace(manifest.entrypoints, server=server),
+        permissions=frozenset({ExtensionPermission.SERVER_CALL}),
+    )
+
+
+def test_accepts_server_entrypoint_declared_with_its_permission() -> None:
+    registry.validate_manifest(_server_manifest())
+    registry.validate_manifest(_server_manifest("pkg.handlers:handle"))
+
+
+@pytest.mark.parametrize(
+    "server",
+    ["handlers", "handlers:", ":handle", "../x:handle", "handlers:han dle", "handlers.:handle"],
+)
+def test_rejects_malformed_server_entrypoint(server: str) -> None:
+    with pytest.raises(registry.ExtensionValidationError, match="server entrypoint"):
+        registry.validate_manifest(_server_manifest(server))
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [replace(_server_manifest(), permissions=frozenset()), _server_manifest(None)],
+)
+def test_rejects_server_entrypoint_and_permission_declared_apart(
+    manifest: ExtensionManifest,
+) -> None:
+    with pytest.raises(registry.ExtensionValidationError, match="together"):
+        registry.validate_manifest(manifest)
+
+
+def test_server_entrypoint_needs_a_package_its_distribution_owns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owned = _server_manifest()
+    unowned = _server_manifest(extension_id="acme.unowned")
+    _install_entry_points(
+        monkeypatch,
+        _EntryPoint(
+            "owned",
+            owned,
+            distribution=owned.distribution,
+            module="acme_review.plugin",
+            files=("acme_review/__init__.py",),
+        ),
+        _EntryPoint(
+            "unowned",
+            unowned,
+            distribution=unowned.distribution,
+            module="not_owned.plugin",
+            files=("different_package/__init__.py",),
+        ),
+    )
+
+    state = registry.plugin_state()
+
+    assert state.asset_package(owned.id) == "acme_review"
+    assert state.get(unowned.id) is None
+    assert "package its distribution owns" in state.load_errors[f"{unowned.distribution}:unowned"]

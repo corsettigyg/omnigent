@@ -58,7 +58,13 @@ Available V1 methods:
   `sessions.pullRequest` (the PR filed from a session's branch, via the same
   GitHub lookup as the shell's GitHub tab) with the `sessions.read` permission;
 - `projects.list` with the `projects.read` permission and `projects.create`
-  with the `projects.write` permission.
+  with the `projects.write` permission;
+- `server.call(name, params)` with the `server.call` permission: runs the
+  extension's [server handler](extension_manifest.md#server-handlers) and
+  returns its JSON result. The request and the result are limited to 64 KiB.
+  A call fails after 10 seconds in the page. It rejects with `InvalidParams`,
+  `PermissionDenied`, `NotFound`, `RateLimited`, `Unavailable` (signed out) or
+  `HostError`.
 
 The sessions API exposes only top-level, non-archived sessions the current user
 can already read. Because operator-installed extension bundles are trusted code,

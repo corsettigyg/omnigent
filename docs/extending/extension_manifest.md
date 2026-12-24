@@ -81,6 +81,46 @@ changes require a new extension API major. Deprecations name the Omnigent
 release in which removal is planned and remain supported through the stated
 window.
 
+## Server handlers
+
+A page runs without network access. To reach data on the server, such as a
+warehouse table, declare a handler and the permission together. The handler runs
+with the server's trust: install only vetted packages, and take identity only
+from `call.user_id`.
+
+```python
+entrypoints=ExtensionEntrypoints(browser="dist/extension.js", server="handlers:handle"),
+permissions=frozenset({ExtensionPermission.SERVER_CALL}),
+```
+
+`server` is `module:function` inside the extension's import package, imported
+on the first call. The page calls `context.server.call(name, params)`. The
+server authenticates the request, then runs the handler in a worker thread:
+
+```python
+from omnigent.extensions import ExtensionCall, ExtensionCallError
+
+
+def handle(call: ExtensionCall) -> dict:
+    team = team_of(call.user_id)  # your mapping
+    if call.name == "delete" and not owns(team, call.params.get("id")):
+        raise ExtensionCallError("not your team's row", code="forbidden")
+    ...
+```
+
+- `call.user_id` is the signed-in user, or `None` when the server has no auth
+  provider. `call.params` comes from page code and is untrusted. The handler
+  decides what the user may read or change.
+- Results are JSON within 64 KiB. `ExtensionCallError` (`code`:
+  `invalid_params`, `forbidden` or `not_found`) shows its message to the page.
+  Any other exception is logged, and the page sees a generic failure.
+- At most four calls run at once per server process; more get a rate-limit
+  error. A handler runs to completion after the page gives up, so set timeouts
+  on outbound requests.
+- A page that refreshes on a timer should poll no faster than every 30 seconds,
+  cache in the handler, and back off on a rate-limit error.
+- Each call is logged at INFO with the extension, call name and user.
+
 Extension packages can run the same manifest and bundle checks in their own
 focused tests without starting a server:
 

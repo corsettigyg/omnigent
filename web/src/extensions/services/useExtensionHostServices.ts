@@ -22,6 +22,7 @@ import {
   listProjectSummaries,
   parseCreateProjectParams,
 } from "./projects";
+import { callExtensionServer, parseServerCallParams } from "./serverCall";
 import { cachedSessionSummaries, listSessionPage, SessionReadLimiter } from "./sessions";
 import {
   ExtensionStorageError,
@@ -237,6 +238,8 @@ export function useExtensionHostServices(extension: ExtensionCatalogItem) {
         void queryClient.invalidateQueries({ queryKey: ["projects"] });
         return project;
       },
+      "server.call": (params: unknown, signal: AbortSignal) =>
+        callExtensionServer(extension.id, parseServerCallParams(params), signal),
     };
     return grantedHostMethods(extension, implementations);
   }, [

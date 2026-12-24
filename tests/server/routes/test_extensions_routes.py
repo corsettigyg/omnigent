@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from omnigent.extensions import (
     PageContribution,
     PrimaryNavigationContribution,
 )
+from omnigent.extensions.calls import resolve_call_handler
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.app import create_app
@@ -28,6 +31,7 @@ from omnigent.stores.artifact_store.local import LocalArtifactStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from tests.server.routes import _extension_call_handlers as call_handlers
 
 _ADMIN = "admin@extensions.test"
 _USER = "user@extensions.test"
@@ -115,17 +119,25 @@ def catalog_app(db_uri: str, tmp_path: Path) -> FastAPI:
 
 
 @pytest.fixture
-def multi_user_app(db_uri: str, tmp_path: Path) -> FastAPI:
-    permission_store = SqlAlchemyPermissionStore(db_uri)
-    permission_store.ensure_user(_ADMIN, is_admin=True)
-    permission_store.ensure_user(_USER)
-    return _build_app(
-        db_uri,
-        tmp_path,
-        extension_state=_state(),
-        permission_store=permission_store,
-        auth_provider=UnifiedAuthProvider(source="header", local_single_user=False),
-    )
+def build_multi_user_app(db_uri: str, tmp_path: Path) -> Callable[[ExtensionPluginState], FastAPI]:
+    def build(state: ExtensionPluginState) -> FastAPI:
+        permission_store = SqlAlchemyPermissionStore(db_uri)
+        permission_store.ensure_user(_ADMIN, is_admin=True)
+        permission_store.ensure_user(_USER)
+        return _build_app(
+            db_uri,
+            tmp_path,
+            extension_state=state,
+            permission_store=permission_store,
+            auth_provider=UnifiedAuthProvider(source="header", local_single_user=False),
+        )
+
+    return build
+
+
+@pytest.fixture
+def multi_user_app(build_multi_user_app: Callable[[ExtensionPluginState], FastAPI]) -> FastAPI:
+    return build_multi_user_app(_state())
 
 
 async def test_catalog_serializes_only_public_v1_contributions(catalog_app: FastAPI) -> None:
@@ -407,3 +419,138 @@ def test_extension_routes_are_mounted_before_spa_fallback(
     assert expected <= set(paths)
     spa_index = next(index for index, path in enumerate(paths) if path == "")
     assert all(paths.index(path) < spa_index for path in expected)
+
+
+# --- server calls -------------------------------------------------------------
+
+_CALL_URL = "/v1/extensions/acme.review/calls"
+
+
+def _call_state(handler: str = "handle", browser: str | None = None) -> ExtensionPluginState:
+    server = replace(
+        _manifest(),
+        entrypoints=ExtensionEntrypoints(
+            browser=browser, server=f"_extension_call_handlers:{handler}"
+        ),
+        permissions=frozenset({ExtensionPermission.SERVER_CALL}),
+        pages=(),
+        primary_navigation=(),
+    )
+    return ExtensionPluginState(
+        manifests=(server, replace(_manifest("acme.plain"), entrypoints=ExtensionEntrypoints())),
+        asset_packages={server.id: "tests.server.routes"},
+    )
+
+
+@pytest.fixture
+def call_app(build_multi_user_app: Callable[[ExtensionPluginState], FastAPI]) -> FastAPI:
+    return build_multi_user_app(_call_state())
+
+
+@pytest.fixture(autouse=True)
+def _reset_call_handlers() -> None:
+    resolve_call_handler.cache_clear()
+    call_handlers.release.clear()
+    while call_handlers.entered.acquire(blocking=False):
+        pass
+
+
+async def test_call_refuses_an_extension_whose_bundle_is_unavailable(
+    build_multi_user_app: Callable[[ExtensionPluginState], FastAPI],
+) -> None:
+    app = build_multi_user_app(_call_state(browser="dist/extension.js"))
+
+    async with _client(app, _USER) as client:
+        response = await client.post(f"{_CALL_URL}/echo", json={})
+
+    assert response.status_code == 404
+
+
+async def test_call_runs_handler_as_the_signed_in_user(call_app: FastAPI) -> None:
+    params = {"row": 7, "user_id": _ADMIN}
+    async with _client(call_app, _USER) as client:
+        response = await client.post(f"{_CALL_URL}/echo", json={"params": params})
+
+    assert response.json() == {
+        "object": "extension_call",
+        "result": {"user": _USER, "extension": "acme.review", "params": params},
+    }
+
+
+async def test_call_requires_authentication(call_app: FastAPI) -> None:
+    async with _client(call_app) as client:
+        response = await client.post(f"{_CALL_URL}/echo", json={})
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/extensions/acme.missing/calls/echo",
+        "/v1/extensions/acme.plain/calls/echo",
+        f"{_CALL_URL}/Echo",
+        f"{_CALL_URL}/with%20space",
+    ],
+)
+async def test_call_to_unknown_extension_or_name_is_not_found(
+    call_app: FastAPI, path: str
+) -> None:
+    async with _client(call_app, _USER) as client:
+        response = await client.post(path, json={})
+
+    assert response.status_code == 404
+
+
+async def test_call_needs_a_package_the_distribution_owns(
+    build_multi_user_app: Callable[[ExtensionPluginState], FastAPI],
+) -> None:
+    app = build_multi_user_app(replace(_call_state(), asset_packages={}))
+
+    async with _client(app, _USER) as client:
+        response = await client.post(f"{_CALL_URL}/echo", json={})
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("name", "status", "message"),
+    [
+        ("invalid", 400, "id must be a number"),
+        ("refuse", 403, "not your row"),
+        ("missing", 404, "no such row"),
+        ("odd-code", 400, "odd"),
+    ],
+)
+async def test_handler_refusals_reach_the_page_with_their_message(
+    call_app: FastAPI, name: str, status: int, message: str
+) -> None:
+    async with _client(call_app, _USER) as client:
+        response = await client.post(f"{_CALL_URL}/{name}", json={})
+
+    assert response.status_code == status
+    assert response.json()["error"]["message"] == message
+
+
+@pytest.mark.parametrize("name", ["boom", "unserializable", "huge"])
+async def test_unexpected_handler_failures_expose_nothing(call_app: FastAPI, name: str) -> None:
+    async with _client(call_app, _USER) as client:
+        response = await client.post(f"{_CALL_URL}/{name}", json={})
+
+    assert response.status_code == 500
+    assert response.json()["error"]["message"] == "Extension server call failed"
+    assert "hunter2" not in response.text
+
+
+async def test_calls_in_flight_are_bounded(call_app: FastAPI) -> None:
+    async with _client(call_app, _USER) as client:
+        held = [asyncio.create_task(client.post(f"{_CALL_URL}/hold", json={})) for _ in range(4)]
+        for _ in range(4):
+            assert await asyncio.to_thread(call_handlers.entered.acquire, True, 5)
+
+        refused = await client.post(f"{_CALL_URL}/hold", json={})
+        call_handlers.release.set()
+        released = await asyncio.gather(*held)
+
+    assert refused.status_code == 429
+    assert [response.status_code for response in released] == [200] * 4
