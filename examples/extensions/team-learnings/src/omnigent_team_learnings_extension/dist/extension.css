@@ -1,0 +1,2 @@
+:root{--lightningcss-light:initial;--lightningcss-dark: ;color-scheme:light dark;font-family:Inter,ui-sans-serif,system-ui,sans-serif}@media (prefers-color-scheme:dark){:root{--lightningcss-light: ;--lightningcss-dark:initial}}:root[data-theme=dark]{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark}.page{width:min(40rem,100%);margin:0 auto;padding:2rem}ul{padding:0;list-style:none}li{border-bottom:1px solid color-mix(in srgb, currentColor 18%, transparent);justify-content:space-between;gap:1rem;padding:.75rem 0;display:flex}
+/*$vite$:1*/
